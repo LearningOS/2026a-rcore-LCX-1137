@@ -61,6 +61,17 @@ pub fn get_num_app() -> usize {
     unsafe { (_num_app as usize as *const usize).read_volatile() }
 }
 
+/// Get the memory range of app `app_id`: (start, end).
+pub fn get_app_mem_range(app_id: usize) -> (usize, usize) {
+    (get_base_i(app_id), get_base_i(app_id) + APP_SIZE_LIMIT)
+}
+
+/// Get the user stack memory range of app `app_id`: (start, end).
+pub fn get_user_stack_range(app_id: usize) -> (usize, usize) {
+    let base = USER_STACK[app_id].data.as_ptr() as usize;
+    (base, base + USER_STACK_SIZE)
+}
+
 /// Load nth user app at
 /// [APP_BASE_ADDRESS + n * APP_SIZE_LIMIT, APP_BASE_ADDRESS + (n+1) * APP_SIZE_LIMIT).
 pub fn load_apps() {
