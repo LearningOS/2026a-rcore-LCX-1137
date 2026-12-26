@@ -22,6 +22,7 @@ mod switch;
 mod task;
 
 use crate::loader::get_app_data_by_name;
+use crate::mm::{MapPermission, VirtAddr};
 use alloc::sync::Arc;
 use lazy_static::*;
 pub use manager::{fetch_task, TaskManager};
@@ -114,4 +115,18 @@ lazy_static! {
 ///Add init process to the manager
 pub fn add_initproc() {
     add_task(INITPROC.clone());
+}
+
+/// Map a framed user area for the current task.
+pub fn mmap(start: VirtAddr, end: VirtAddr, perm: MapPermission) {
+    let task = current_task().unwrap();
+    task.inner_exclusive_access()
+        .memory_set
+        .insert_framed_area(start, end, perm);
+}
+
+/// Unmap a user area whose page range matches `[start, end)`.
+pub fn munmap(start: VirtAddr, end: VirtAddr) -> bool {
+    let task = current_task().unwrap();
+    task.inner_exclusive_access().memory_set.unmap_area(start, end)
 }
