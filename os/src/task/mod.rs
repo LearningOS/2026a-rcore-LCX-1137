@@ -14,7 +14,9 @@ mod switch;
 #[allow(clippy::module_inception)]
 mod task;
 
+use crate::config::MAX_SYSCALL_NUM;
 use crate::loader::{get_app_data, get_num_app};
+use crate::mm::{MapPermission, VirtAddr};
 use crate::sync::UPSafeCell;
 use crate::trap::TrapContext;
 use alloc::vec::Vec;
@@ -133,6 +135,41 @@ impl TaskManager {
         inner.tasks[cur].change_program_brk(size)
     }
 
+    /// Add one to the current task's syscall counter for `syscall_id`.
+    fn add_syscall_count(&self, syscall_id: usize) {
+        if syscall_id >= MAX_SYSCALL_NUM {
+            return;
+        }
+        let mut inner = self.inner.exclusive_access();
+        let cur = inner.current_task;
+        inner.tasks[cur].syscall_times[syscall_id] += 1;
+    }
+
+    /// Get the current task's syscall counter for `syscall_id`.
+    fn get_syscall_count(&self, syscall_id: usize) -> u32 {
+        if syscall_id >= MAX_SYSCALL_NUM {
+            return 0;
+        }
+        let inner = self.inner.exclusive_access();
+        inner.tasks[inner.current_task].syscall_times[syscall_id]
+    }
+
+    /// Map a framed user area for the current task.
+    fn mmap(&self, start: VirtAddr, end: VirtAddr, perm: MapPermission) {
+        let mut inner = self.inner.exclusive_access();
+        let cur = inner.current_task;
+        inner.tasks[cur]
+            .memory_set
+            .insert_framed_area(start, end, perm);
+    }
+
+    /// Unmap a user area whose page range matches `[start, end)`.
+    fn munmap(&self, start: VirtAddr, end: VirtAddr) -> bool {
+        let mut inner = self.inner.exclusive_access();
+        let cur = inner.current_task;
+        inner.tasks[cur].memory_set.unmap_area(start, end)
+    }
+
     /// Switch current `Running` task to the task we have found,
     /// or there is no `Ready` task and we can exit with all applications completed
     fn run_next_task(&self) {
@@ -201,4 +238,24 @@ pub fn current_trap_cx() -> &'static mut TrapContext {
 /// Change the current 'Running' task's program break
 pub fn change_program_brk(size: i32) -> Option<usize> {
     TASK_MANAGER.change_current_program_brk(size)
+}
+
+/// Add one to the current task's syscall counter for `syscall_id`.
+pub fn add_syscall_count(syscall_id: usize) {
+    TASK_MANAGER.add_syscall_count(syscall_id);
+}
+
+/// Get the current task's syscall counter for `syscall_id`.
+pub fn get_syscall_count(syscall_id: usize) -> u32 {
+    TASK_MANAGER.get_syscall_count(syscall_id)
+}
+
+/// Map a framed user area for the current task.
+pub fn mmap(start: VirtAddr, end: VirtAddr, perm: MapPermission) {
+    TASK_MANAGER.mmap(start, end, perm);
+}
+
+/// Unmap a user area whose page range matches `[start, end)`.
+pub fn munmap(start: VirtAddr, end: VirtAddr) -> bool {
+    TASK_MANAGER.munmap(start, end)
 }
