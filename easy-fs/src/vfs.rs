@@ -183,4 +183,113 @@ impl Inode {
         });
         block_cache_sync_all();
     }
+    /// Get inode id
+    pub fn get_inode_id(&self) -> u32 {
+        let fs = self.fs.lock();
+        fs.get_inode_id(self.block_id as u32, self.block_offset)
+    }
+    /// Get number of hard links
+    pub fn nlink(&self) -> u32 {
+        self.read_disk_inode(|disk_inode| disk_inode.nlink)
+    }
+    /// Whether this inode is a directory
+    pub fn is_dir(&self) -> bool {
+        self.read_disk_inode(|disk_inode| disk_inode.is_dir())
+    }
+    /// Link `name` in current directory to `new_name`
+    pub fn link(&self, name: &str, new_name: &str) -> bool {
+        let mut fs = self.fs.lock();
+        let inode_id = match self.read_disk_inode(|root_inode| {
+            if self.find_inode_id(new_name, root_inode).is_some() {
+                None
+            } else {
+                self.find_inode_id(name, root_inode)
+            }
+        }) {
+            Some(id) => id,
+            None => return false,
+        };
+        self.modify_disk_inode(|root_inode| {
+            let file_count = (root_inode.size as usize) / DIRENT_SZ;
+            let new_size = ((file_count + 1) * DIRENT_SZ) as u32;
+            self.increase_size(new_size, root_inode, &mut fs);
+            let dirent = DirEntry::new(new_name, inode_id);
+            root_inode.write_at(
+                file_count * DIRENT_SZ,
+                dirent.as_bytes(),
+                &self.block_device,
+            );
+        });
+        let (block_id, block_offset) = fs.get_disk_inode_pos(inode_id);
+        get_block_cache(block_id as usize, Arc::clone(&self.block_device))
+            .lock()
+            .modify(block_offset, |target: &mut DiskInode| {
+                target.nlink += 1;
+            });
+        block_cache_sync_all();
+        true
+    }
+    /// Unlink `name` under current directory
+    pub fn unlink(&self, name: &str) -> bool {
+        let mut fs = self.fs.lock();
+        let found = self.read_disk_inode(|root_inode| {
+            let count = (root_inode.size as usize) / DIRENT_SZ;
+            for i in 0..count {
+                let mut dirent = DirEntry::empty();
+                assert_eq!(
+                    root_inode.read_at(
+                        i * DIRENT_SZ,
+                        dirent.as_bytes_mut(),
+                        &self.block_device
+                    ),
+                    DIRENT_SZ,
+                );
+                if dirent.name() == name {
+                    return Some((dirent.inode_id() as u32, i, count));
+                }
+            }
+            None
+        });
+        let (inode_id, index, count) = match found {
+            Some(v) => v,
+            None => return false,
+        };
+        self.modify_disk_inode(|root_inode| {
+            for i in index..count - 1 {
+                let mut dirent = DirEntry::empty();
+                assert_eq!(
+                    root_inode.read_at(
+                        (i + 1) * DIRENT_SZ,
+                        dirent.as_bytes_mut(),
+                        &self.block_device
+                    ),
+                    DIRENT_SZ,
+                );
+                root_inode.write_at(
+                    i * DIRENT_SZ,
+                    dirent.as_bytes(),
+                    &self.block_device,
+                );
+            }
+            root_inode.size = ((count - 1) * DIRENT_SZ) as u32;
+        });
+        let (block_id, block_offset) = fs.get_disk_inode_pos(inode_id);
+        let mut freed_blocks = Vec::new();
+        let new_nlink = get_block_cache(block_id as usize, Arc::clone(&self.block_device))
+            .lock()
+            .modify(block_offset, |target: &mut DiskInode| {
+                target.nlink = target.nlink.saturating_sub(1);
+                if target.nlink == 0 {
+                    freed_blocks = target.clear_size(&self.block_device);
+                }
+                target.nlink
+            });
+        if new_nlink == 0 {
+            for block in freed_blocks {
+                fs.dealloc_data(block);
+            }
+        }
+        block_cache_sync_all();
+        true
+    }
 }

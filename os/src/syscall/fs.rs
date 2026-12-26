@@ -1,7 +1,10 @@
 //! File and filesystem-related syscalls
-use crate::fs::{open_file, OpenFlags, Stat};
+use crate::fs::{open_file, OpenFlags, Stat, ROOT_INODE};
 use crate::mm::{translated_byte_buffer, translated_str, UserBuffer};
 use crate::task::{current_task, current_user_token};
+use alloc::string::String;
+use alloc::sync::Arc;
+use easy_fs::Inode;
 
 pub fn sys_write(fd: usize, buf: *const u8, len: usize) -> isize {
     trace!("kernel:pid[{}] sys_write", current_task().unwrap().pid.0);
@@ -75,29 +78,96 @@ pub fn sys_close(fd: usize) -> isize {
     0
 }
 
-/// YOUR JOB: Implement fstat.
-pub fn sys_fstat(_fd: usize, _st: *mut Stat) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_fstat NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+/// Resolve the parent directory and the file name of a path
+fn resolve_parent(path: &str) -> Option<(Arc<Inode>, String)> {
+    let path = path.trim_start_matches('/');
+    let (dir_part, name) = match path.rfind('/') {
+        Some(i) => (&path[..i], &path[i + 1..]),
+        None => ("", path),
+    };
+    if name.is_empty() {
+        return None;
+    }
+    let mut dir = ROOT_INODE.clone();
+    for comp in dir_part.split('/') {
+        if comp.is_empty() {
+            continue;
+        }
+        dir = dir.find(comp)?;
+    }
+    Some((dir, String::from(name)))
 }
 
-/// YOUR JOB: Implement linkat.
-pub fn sys_linkat(_old_name: *const u8, _new_name: *const u8) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_linkat NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+/// Implement fstat.
+pub fn sys_fstat(fd: usize, st: *mut Stat) -> isize {
+    trace!("kernel:pid[{}] sys_fstat", current_task().unwrap().pid.0);
+    let token = current_user_token();
+    let task = current_task().unwrap();
+    let inner = task.inner_exclusive_access();
+    if fd >= inner.fd_table.len() {
+        return -1;
+    }
+    let stat = match &inner.fd_table[fd] {
+        Some(file) => file.stat(),
+        None => return -1,
+    };
+    drop(inner);
+    let src = unsafe {
+        core::slice::from_raw_parts(
+            &stat as *const Stat as *const u8,
+            core::mem::size_of::<Stat>(),
+        )
+    };
+    let mut buf = translated_byte_buffer(token, st as *const u8, src.len());
+    let mut idx = 0;
+    for slice in buf.iter_mut() {
+        for b in slice.iter_mut() {
+            if idx < src.len() {
+                *b = src[idx];
+                idx += 1;
+            }
+        }
+    }
+    if idx == src.len() {
+        0
+    } else {
+        -1
+    }
 }
 
-/// YOUR JOB: Implement unlinkat.
-pub fn sys_unlinkat(_name: *const u8) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_unlinkat NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+/// Implement linkat.
+pub fn sys_linkat(old_name: *const u8, new_name: *const u8) -> isize {
+    trace!("kernel:pid[{}] sys_linkat", current_task().unwrap().pid.0);
+    let token = current_user_token();
+    let old_path = translated_str(token, old_name);
+    let new_path = translated_str(token, new_name);
+    let (old_dir, old_file) = match resolve_parent(&old_path) {
+        Some(v) => v,
+        None => return -1,
+    };
+    let (new_dir, new_file) = match resolve_parent(&new_path) {
+        Some(v) => v,
+        None => return -1,
+    };
+    if old_dir.get_inode_id() == new_dir.get_inode_id() && old_dir.link(&old_file, &new_file) {
+        0
+    } else {
+        -1
+    }
+}
+
+/// Implement unlinkat.
+pub fn sys_unlinkat(name: *const u8) -> isize {
+    trace!("kernel:pid[{}] sys_unlinkat", current_task().unwrap().pid.0);
+    let token = current_user_token();
+    let path = translated_str(token, name);
+    let (dir, file) = match resolve_parent(&path) {
+        Some(v) => v,
+        None => return -1,
+    };
+    if dir.unlink(&file) {
+        0
+    } else {
+        -1
+    }
 }

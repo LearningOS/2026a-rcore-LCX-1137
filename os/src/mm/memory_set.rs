@@ -318,6 +318,19 @@ impl MemorySet {
             false
         }
     }
+    /// unmap an area whose range exactly matches [start, end)
+    pub fn unmap_area(&mut self, start: VirtAddr, end: VirtAddr) -> bool {
+        if let Some(idx) = self.areas.iter().position(|area| {
+            area.vpn_range.get_start() == start.floor()
+                && area.vpn_range.get_end() == end.ceil()
+        }) {
+            let mut area = self.areas.remove(idx);
+            area.unmap(&mut self.page_table);
+            true
+        } else {
+            false
+        }
+    }
 }
 /// map area structure, controls a contiguous piece of virtual memory
 pub struct MapArea {

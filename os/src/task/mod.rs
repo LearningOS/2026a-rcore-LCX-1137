@@ -23,6 +23,7 @@ mod switch;
 mod task;
 
 use crate::fs::{open_file, OpenFlags};
+use crate::mm::{MapPermission, VirtAddr};
 use alloc::sync::Arc;
 pub use context::TaskContext;
 use lazy_static::*;
@@ -102,6 +103,20 @@ pub fn exit_current_and_run_next(exit_code: i32) {
     // we do not have to save task context
     let mut _unused = TaskContext::zero_init();
     schedule(&mut _unused as *mut _);
+}
+
+/// Map a memory area for the current process
+pub fn mmap(start: VirtAddr, end: VirtAddr, perm: MapPermission) {
+    let task = current_task().unwrap();
+    let mut inner = task.inner_exclusive_access();
+    inner.memory_set.insert_framed_area(start, end, perm);
+}
+
+/// Unmap a memory area of the current process
+pub fn munmap(start: VirtAddr, end: VirtAddr) -> bool {
+    let task = current_task().unwrap();
+    let mut inner = task.inner_exclusive_access();
+    inner.memory_set.unmap_area(start, end)
 }
 
 lazy_static! {
