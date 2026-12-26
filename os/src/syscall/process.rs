@@ -64,7 +64,7 @@ pub fn sys_trace(trace_request: usize, id: usize, data: usize) -> isize {
     match trace_request {
         TRACE_READ => {
             if is_valid_addr(id) {
-                unsafe { (id as *const u8).read_volatile() } as isize
+                (unsafe { (id as *const u8).read_volatile() }) as isize
             } else {
                 -1
             }
