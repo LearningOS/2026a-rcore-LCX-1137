@@ -153,10 +153,35 @@ pub fn sys_kill(pid: usize, signal: u32) -> isize {
 /// HINT: What if [`TimeVal`] is splitted by two pages ?
 pub fn sys_get_time(_ts: *mut TimeVal, _tz: usize) -> isize {
     trace!(
-        "kernel:pid[{}] sys_get_time NOT IMPLEMENTED",
+        "kernel:pid[{}] sys_get_time",
         current_task().unwrap().process.upgrade().unwrap().getpid()
     );
-    -1
+    let us = crate::timer::get_time_us();
+    let time_val = TimeVal {
+        sec: us / 1_000_000,
+        usec: us % 1_000_000,
+    };
+    let size = core::mem::size_of::<TimeVal>();
+    let bytes = unsafe {
+        core::slice::from_raw_parts(&time_val as *const TimeVal as *const u8, size)
+    };
+    let page_table = crate::mm::PageTable::from_token(current_user_token());
+    let mut addr = _ts as usize;
+    let mut offset = 0usize;
+    while offset < size {
+        let va = crate::mm::VirtAddr(addr);
+        let pte = match page_table.translate(va.floor()) {
+            Some(pte) => pte,
+            None => return -1,
+        };
+        let page_off = va.page_offset();
+        let chunk = core::cmp::min(size - offset, crate::config::PAGE_SIZE - page_off);
+        pte.ppn().get_bytes_array()[page_off..page_off + chunk]
+            .copy_from_slice(&bytes[offset..offset + chunk]);
+        addr += chunk;
+        offset += chunk;
+    }
+    0
 }
 
 /// mmap syscall

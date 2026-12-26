@@ -3,12 +3,13 @@
 use super::id::RecycleAllocator;
 use super::manager::insert_into_pid2process;
 use super::TaskControlBlock;
-use super::{add_task, SignalFlags};
+use super::{add_task, SignalFlags, TaskStatus, WaitResource};
 use super::{pid_alloc, PidHandle};
 use crate::fs::{File, Stdin, Stdout};
 use crate::mm::{translated_refmut, MemorySet, KERNEL_SPACE};
 use crate::sync::{Condvar, Mutex, Semaphore, UPSafeCell};
 use crate::trap::{trap_handler, TrapContext};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 use alloc::vec;
@@ -49,6 +50,18 @@ pub struct ProcessControlBlockInner {
     pub semaphore_list: Vec<Option<Arc<Semaphore>>>,
     /// condvar list
     pub condvar_list: Vec<Option<Arc<Condvar>>>,
+    /// whether deadlock detection is enabled
+    pub deadlock_detection_enabled: bool,
+    /// owner tid of each mutex
+    pub mutex_owners: Vec<Option<usize>>,
+    /// whether each mutex is blocking
+    pub mutex_is_blocking: Vec<bool>,
+    /// waiting thread ids of each blocking mutex (FIFO)
+    pub mutex_waiters: Vec<VecDeque<usize>>,
+    /// holder tids of each semaphore
+    pub semaphore_holders: Vec<Vec<usize>>,
+    /// wait edges of blocked threads: tid -> resource
+    pub wait_edges: BTreeMap<usize, WaitResource>,
 }
 
 impl ProcessControlBlockInner {
@@ -81,6 +94,65 @@ impl ProcessControlBlockInner {
     /// get a task with tid in this process
     pub fn get_task(&self, tid: usize) -> Arc<TaskControlBlock> {
         self.tasks[tid].as_ref().unwrap().clone()
+    }
+    /// whether the task with the given tid is currently blocked
+    fn task_is_blocked(&self, tid: usize) -> bool {
+        self.tasks
+            .iter()
+            .flatten()
+            .find_map(|task| {
+                let inner = task.inner_exclusive_access();
+                let task_tid = inner.res.as_ref().map(|res| res.tid)?;
+                if task_tid == tid {
+                    Some(inner.task_status == TaskStatus::Blocked)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(false)
+    }
+    /// return true if the wait edge just added for candidate_tid would deadlock
+    pub fn deadlock_detected(&self, candidate_tid: usize) -> bool {
+        let mut blocked: BTreeSet<usize> = BTreeSet::new();
+        for (&tid, _) in self.wait_edges.iter() {
+            if tid == candidate_tid || self.task_is_blocked(tid) {
+                blocked.insert(tid);
+            }
+        }
+        if !blocked.contains(&candidate_tid) {
+            return false;
+        }
+        let mut progress: BTreeSet<usize> = BTreeSet::new();
+        loop {
+            let mut changed = false;
+            for (&tid, res) in self.wait_edges.iter() {
+                if !blocked.contains(&tid) || progress.contains(&tid) {
+                    continue;
+                }
+                let can_progress = match res {
+                    WaitResource::Mutex(id) => match self.mutex_owners.get(*id) {
+                        Some(Some(owner)) => {
+                            !blocked.contains(owner) || progress.contains(owner)
+                        }
+                        _ => true,
+                    },
+                    WaitResource::Semaphore(id) => match self.semaphore_holders.get(*id) {
+                        Some(holders) if !holders.is_empty() => holders
+                            .iter()
+                            .any(|h| !blocked.contains(h) || progress.contains(h)),
+                        _ => true,
+                    },
+                };
+                if can_progress {
+                    progress.insert(tid);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        !progress.contains(&candidate_tid)
     }
 }
 
@@ -119,6 +191,12 @@ impl ProcessControlBlock {
                     mutex_list: Vec::new(),
                     semaphore_list: Vec::new(),
                     condvar_list: Vec::new(),
+                    deadlock_detection_enabled: false,
+                    mutex_owners: Vec::new(),
+                    mutex_is_blocking: Vec::new(),
+                    mutex_waiters: Vec::new(),
+                    semaphore_holders: Vec::new(),
+                    wait_edges: BTreeMap::new(),
                 })
             },
         });
@@ -245,6 +323,12 @@ impl ProcessControlBlock {
                     mutex_list: Vec::new(),
                     semaphore_list: Vec::new(),
                     condvar_list: Vec::new(),
+                    deadlock_detection_enabled: false,
+                    mutex_owners: Vec::new(),
+                    mutex_is_blocking: Vec::new(),
+                    mutex_waiters: Vec::new(),
+                    semaphore_holders: Vec::new(),
+                    wait_edges: BTreeMap::new(),
                 })
             },
         });

@@ -39,6 +39,15 @@ pub use processor::{
 pub use signal::SignalFlags;
 pub use task::{TaskControlBlock, TaskStatus};
 
+/// A resource a thread may be waiting on, used for deadlock detection
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitResource {
+    /// a mutex, identified by its index in the process mutex list
+    Mutex(usize),
+    /// a semaphore, identified by its index in the process semaphore list
+    Semaphore(usize),
+}
+
 /// Make current task suspended and switch to the next task
 pub fn suspend_current_and_run_next() {
     // There must be an application running.
