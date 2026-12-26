@@ -128,5 +128,6 @@ pub fn mmap(start: VirtAddr, end: VirtAddr, perm: MapPermission) {
 /// Unmap a user area whose page range matches `[start, end)`.
 pub fn munmap(start: VirtAddr, end: VirtAddr) -> bool {
     let task = current_task().unwrap();
-    task.inner_exclusive_access().memory_set.unmap_area(start, end)
+    let result = task.inner_exclusive_access().memory_set.unmap_area(start, end);
+    result
 }
